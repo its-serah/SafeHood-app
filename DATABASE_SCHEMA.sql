@@ -1,128 +1,111 @@
--- Create pets table
-CREATE TABLE pets (
+-- ========================================
+-- SAFEHOOD - DATABASE SCHEMA
+-- Community Safety & Incident Reporter
+-- ========================================
+
+-- Drop existing tables if migrating from pet-finder
+DROP TABLE IF EXISTS pet_sightings CASCADE;
+DROP TABLE IF EXISTS missing_pets CASCADE;
+DROP TABLE IF EXISTS pets CASCADE;
+
+-- ========================================
+-- REPORTS TABLE
+-- ========================================
+CREATE TABLE reports (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  owner_id UUID NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
-  name VARCHAR(255) NOT NULL,
-  species VARCHAR(100) NOT NULL,
-  breed VARCHAR(100),
-  gender VARCHAR(50),
-  age VARCHAR(100),
-  weight VARCHAR(100),
-  color VARCHAR(100),
-  description TEXT,
-  microchip_id VARCHAR(100),
-  owner_phone VARCHAR(20) NOT NULL,
-  photo_url TEXT,
-  qr_code_url TEXT,
-  status VARCHAR(50) DEFAULT 'safe',
-  created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
-  updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
-);
-
--- Create index on owner_id for faster queries
-CREATE INDEX pets_owner_id_idx ON pets(owner_id);
-
--- Enable RLS on pets table
-ALTER TABLE pets ENABLE ROW LEVEL SECURITY;
-
--- Create RLS policy for users to read/write their own pets
-CREATE POLICY "Users can read their own pets"
-  ON pets FOR SELECT
-  USING (auth.uid() = owner_id);
-
-CREATE POLICY "Users can insert their own pets"
-  ON pets FOR INSERT
-  WITH CHECK (auth.uid() = owner_id);
-
-CREATE POLICY "Users can update their own pets"
-  ON pets FOR UPDATE
-  USING (auth.uid() = owner_id);
-
-CREATE POLICY "Users can delete their own pets"
-  ON pets FOR DELETE
-  USING (auth.uid() = owner_id);
-
--- Create missing_pets table for tracking lost pets
-CREATE TABLE missing_pets (
-  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  pet_id UUID NOT NULL REFERENCES pets(id) ON DELETE CASCADE,
-  owner_id UUID NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
-  lost_date DATE NOT NULL,
-  lost_time TIME,
-  lost_location VARCHAR(255) NOT NULL,
+  reporter_id UUID NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
+  type VARCHAR(50) NOT NULL CHECK (type IN ('hazard', 'incident')),
+  category VARCHAR(100) NOT NULL,
+  title VARCHAR(255) NOT NULL,
+  description TEXT NOT NULL,
+  severity VARCHAR(50) NOT NULL CHECK (severity IN ('low', 'medium', 'high', 'critical')),
+  location_text VARCHAR(255) NOT NULL,
   latitude DECIMAL(10, 8),
   longitude DECIMAL(11, 8),
-  additional_description TEXT,
-  reward_amount DECIMAL(10, 2),
-  reward_description TEXT,
-  status VARCHAR(50) DEFAULT 'active',
+  photo_url TEXT,
+  status VARCHAR(50) DEFAULT 'reported' CHECK (status IN ('reported', 'in_progress', 'resolved')),
+  upvotes INT DEFAULT 0,
   created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
   updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
 );
 
-CREATE INDEX missing_pets_owner_id_idx ON missing_pets(owner_id);
-CREATE INDEX missing_pets_status_idx ON missing_pets(status);
-CREATE INDEX missing_pets_location_idx ON missing_pets(lost_location);
+CREATE INDEX reports_reporter_id_idx ON reports(reporter_id);
+CREATE INDEX reports_type_idx ON reports(type);
+CREATE INDEX reports_status_idx ON reports(status);
+CREATE INDEX reports_severity_idx ON reports(severity);
+CREATE INDEX reports_category_idx ON reports(category);
+CREATE INDEX reports_location_idx ON reports(location_text);
+CREATE INDEX reports_created_at_idx ON reports(created_at DESC);
 
-ALTER TABLE missing_pets ENABLE ROW LEVEL SECURITY;
+ALTER TABLE reports ENABLE ROW LEVEL SECURITY;
 
-CREATE POLICY "Users can view all missing pets"
-  ON missing_pets FOR SELECT
+CREATE POLICY "Anyone can view all reports"
+  ON reports FOR SELECT
   USING (true);
 
-CREATE POLICY "Users can insert missing pets"
-  ON missing_pets FOR INSERT
-  WITH CHECK (auth.uid() = owner_id);
+CREATE POLICY "Authenticated users can create reports"
+  ON reports FOR INSERT
+  WITH CHECK (auth.uid() = reporter_id);
 
-CREATE POLICY "Users can update their own missing pets"
-  ON missing_pets FOR UPDATE
-  USING (auth.uid() = owner_id);
+CREATE POLICY "Users can update their own reports"
+  ON reports FOR UPDATE
+  USING (auth.uid() = reporter_id);
 
--- Create pet_sightings table for tracking sightings
-CREATE TABLE pet_sightings (
+CREATE POLICY "Users can delete their own reports"
+  ON reports FOR DELETE
+  USING (auth.uid() = reporter_id);
+
+-- ========================================
+-- REPORT UPDATES TABLE
+-- ========================================
+CREATE TABLE report_updates (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  pet_id UUID NOT NULL REFERENCES pets(id) ON DELETE CASCADE,
-  missing_pet_id UUID REFERENCES missing_pets(id) ON DELETE CASCADE,
-  reporter_name VARCHAR(255),
+  report_id UUID NOT NULL REFERENCES reports(id) ON DELETE CASCADE,
+  user_id UUID REFERENCES auth.users(id) ON DELETE SET NULL,
+  reporter_name VARCHAR(255) NOT NULL,
   reporter_phone VARCHAR(20),
-  reporter_email VARCHAR(255),
-  sighting_location VARCHAR(255),
+  description TEXT NOT NULL,
   latitude DECIMAL(10, 8),
   longitude DECIMAL(11, 8),
-  sighting_date DATE NOT NULL,
-  sighting_time TIME,
   photo_url TEXT,
-  notes TEXT,
+  update_type VARCHAR(50) DEFAULT 'info' CHECK (update_type IN ('info', 'confirmation', 'resolved')),
   created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
 );
 
-CREATE INDEX pet_sightings_pet_id_idx ON pet_sightings(pet_id);
-CREATE INDEX pet_sightings_location_idx ON pet_sightings(sighting_location);
-CREATE INDEX pet_sightings_date_idx ON pet_sightings(sighting_date);
+CREATE INDEX report_updates_report_id_idx ON report_updates(report_id);
+CREATE INDEX report_updates_date_idx ON report_updates(created_at DESC);
 
-ALTER TABLE pet_sightings ENABLE ROW LEVEL SECURITY;
+ALTER TABLE report_updates ENABLE ROW LEVEL SECURITY;
 
-CREATE POLICY "Anyone can view sightings"
-  ON pet_sightings FOR SELECT
+CREATE POLICY "Anyone can view updates"
+  ON report_updates FOR SELECT
   USING (true);
 
-CREATE POLICY "Anyone can insert sightings"
-  ON pet_sightings FOR INSERT
+CREATE POLICY "Anyone can add updates"
+  ON report_updates FOR INSERT
   WITH CHECK (true);
 
--- Create storage bucket for QR codes
-INSERT INTO storage.buckets (id, name, public)
-VALUES ('pet-qr-codes', 'pet-qr-codes', true)
-ON CONFLICT (id) DO NOTHING;
+-- ========================================
+-- UPVOTES TABLE (prevent duplicate votes)
+-- ========================================
+CREATE TABLE report_upvotes (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  report_id UUID NOT NULL REFERENCES reports(id) ON DELETE CASCADE,
+  user_id UUID NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
+  created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
+  UNIQUE(report_id, user_id)
+);
 
--- Create RLS policy for storage
-CREATE POLICY "Public Access for QR Codes"
-  ON storage.objects FOR SELECT
-  USING (bucket_id = 'pet-qr-codes');
+ALTER TABLE report_upvotes ENABLE ROW LEVEL SECURITY;
 
-CREATE POLICY "Users can upload their own QR codes"
-  ON storage.objects FOR INSERT
-  WITH CHECK (
-    bucket_id = 'pet-qr-codes' AND
-    auth.uid()::text = (storage.foldername(name))[1]
-  );
+CREATE POLICY "Anyone can view upvotes"
+  ON report_upvotes FOR SELECT
+  USING (true);
+
+CREATE POLICY "Authenticated users can upvote"
+  ON report_upvotes FOR INSERT
+  WITH CHECK (auth.uid() = user_id);
+
+CREATE POLICY "Users can remove their upvote"
+  ON report_upvotes FOR DELETE
+  USING (auth.uid() = user_id);
